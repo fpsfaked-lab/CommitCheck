@@ -1,0 +1,6 @@
+{
+  "name": "CommitCheck",
+  "description": "Supplier commitment intelligence platform for monitoring promised delivery dates, calculating delivery variance, detecting recurring delay patterns, and generating explainable reliability assessments.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
