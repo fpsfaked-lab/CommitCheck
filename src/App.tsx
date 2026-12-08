@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Plus, Upload, X } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Plus, RefreshCw, Upload, X } from 'lucide-react';
 import type {
   ActivityEvent,
   AIDecisionBriefResult,
@@ -25,10 +25,16 @@ import { computePortfolioPromiseIntegrity } from './engine/promiseIntegrity';
 import { computeCommitmentRiskRadar } from './engine/commitmentRiskRadar';
 import { computePortfolioProcurementDecisions } from './engine/procurementDecision';
 import { sanitizeFileName } from './engine/csvPipeline';
-import { computeCommitmentDateRange } from './engine/dataSourceState';
+import { computeCommitmentDateRange, detectOlistProvenance } from './engine/dataSourceState';
+import {
+  fetchInitialOlistWorkspace,
+  PRELOADED_OLIST_FILE_NAME,
+  resolveInitialPublicWorkspaceSession,
+} from './engine/initialPublicDataset';
 import {
   commitRealWorkspaceSession,
   createEmptyWorkspace,
+  hasExistingSavedWorkspace,
   isLikelyDemoWorkspace,
   loadWorkspaceSession,
   returnToRealSession,
@@ -104,11 +110,38 @@ function nextDataSourceAfterManualEdit(
 }
 
 export default function App() {
-  const [initialSession] = useState(() => loadWorkspaceSession());
-  const [workspaceMode, setWorkspaceMode] = useState<WorkspaceMode>(initialSession.mode);
-  const [workspace, setWorkspace] = useState<WorkspaceState>(initialSession.workspace);
+  const [initialBoot] = useState(() => {
+    if (hasExistingSavedWorkspace()) {
+      return {
+        needsPreload: false,
+        session: loadWorkspaceSession(),
+      };
+    }
+    return {
+      needsPreload: true,
+      session: {
+        mode: 'real' as WorkspaceMode,
+        workspace: createEmptyWorkspace(),
+        savedRealWorkspace: null as WorkspaceState | null,
+      },
+    };
+  });
+  const [isInitializingPublicDataset, setIsInitializingPublicDataset] = useState<boolean>(
+    initialBoot.needsPreload
+  );
+  const [initialLoadFailed, setInitialLoadFailed] = useState<boolean>(false);
+  const [preloadAttempt, setPreloadAttempt] = useState<number>(0);
+  const [workspaceMode, setWorkspaceMode] = useState<WorkspaceMode>(initialBoot.session.mode);
+  const [workspace, setWorkspace] = useState<WorkspaceState>(initialBoot.session.workspace);
   const [savedRealWorkspace, setSavedRealWorkspace] = useState<WorkspaceState | null>(
-    initialSession.savedRealWorkspace
+    initialBoot.session.savedRealWorkspace
+  );
+  const skipPersistenceUntilUserActionRef = useRef<boolean>(initialBoot.needsPreload);
+  const lastPersistedWorkspaceRef = useRef<WorkspaceState | null>(
+    initialBoot.needsPreload ? null : initialBoot.session.workspace
+  );
+  const lastPersistedModeRef = useRef<WorkspaceMode | null>(
+    initialBoot.needsPreload ? null : initialBoot.session.mode
   );
   const [lastImportError, setLastImportError] = useState<LastImportErrorState | null>(null);
   const [activePage, setActivePage] = useState<NavigationPage>('dashboard');
@@ -154,19 +187,91 @@ export default function App() {
     return () => window.clearTimeout(timer);
   }, [toast]);
 
+  // Preload prepared Olist public dataset ONLY for first-time visitors with no saved localStorage state
+  useEffect(() => {
+    if (!isInitializingPublicDataset) return;
+    const controller = new AbortController();
+    let cancelled = false;
+
+    void resolveInitialPublicWorkspaceSession(() => fetchInitialOlistWorkspace(controller.signal))
+      .then(({ session }) => {
+        if (cancelled) return;
+        skipPersistenceUntilUserActionRef.current = false;
+        lastPersistedWorkspaceRef.current = session.workspace;
+        lastPersistedModeRef.current = session.mode;
+        setWorkspaceMode(session.mode);
+        setWorkspace(session.workspace);
+        setSavedRealWorkspace(session.savedRealWorkspace);
+        setInitialLoadFailed(false);
+        setLastImportError(null);
+        setIsInitializingPublicDataset(false);
+      })
+      .catch((err: unknown) => {
+        if (cancelled) return;
+        if (err instanceof DOMException && err.name === 'AbortError') return;
+        const detail = err instanceof Error ? err.message : 'Unexpected network error.';
+        setInitialLoadFailed(true);
+        setLastImportError({
+          sourceType: 'csv',
+          fileName: PRELOADED_OLIST_FILE_NAME,
+          headline: 'Unable to load the prepared Olist public dataset',
+          correctiveAction: `${detail} Retry loading, upload a procurement CSV manually, or open the isolated Demo Workspace.`,
+          occurredAt: new Date().toISOString(),
+        });
+        setIsInitializingPublicDataset(false);
+      });
+
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, [isInitializingPublicDataset, preloadAttempt]);
+
+  const handleRetryInitialPublicLoad = useCallback(() => {
+    setLastImportError(null);
+    setInitialLoadFailed(false);
+    setIsInitializingPublicDataset(true);
+    setPreloadAttempt((n) => n + 1);
+  }, []);
+
   // Persist active workspace and strictly mirror real workspace snapshot with a single serialization
   useEffect(() => {
+    if (isInitializingPublicDataset) return;
+    if (skipPersistenceUntilUserActionRef.current) {
+      // Initial preload failed: avoid writing an empty placeholder into localStorage until
+      // the visitor intentionally imports data, creates a record, or switches workspace mode.
+      const userChangedWorkspace =
+        workspace !== initialBoot.session.workspace || workspaceMode !== initialBoot.session.mode;
+      if (!userChangedWorkspace) return;
+      skipPersistenceUntilUserActionRef.current = false;
+      setInitialLoadFailed(false);
+    }
+    if (
+      lastPersistedWorkspaceRef.current === workspace &&
+      lastPersistedModeRef.current === workspaceMode
+    ) {
+      return;
+    }
     const ok =
       workspaceMode === 'real'
         ? saveWorkspaceStatePair(workspace)
         : saveWorkspaceState(workspace);
+    lastPersistedWorkspaceRef.current = workspace;
+    lastPersistedModeRef.current = workspaceMode;
     if (workspaceMode === 'real') {
       setSavedRealWorkspace((prev) => (prev === workspace ? prev : workspace));
     }
     if (!ok) {
       showToast('Unable to save changes to browser storage (quota full or disabled).', 'error');
     }
-  }, [workspace, workspaceMode, showToast]);
+  }, [
+    workspace,
+    workspaceMode,
+    isInitializingPublicDataset,
+    initialBoot.session.workspace,
+    initialBoot.session.mode,
+    showToast,
+  ]);
 
   const realBaseWorkspace = useMemo(
     () =>
@@ -1154,18 +1259,20 @@ export default function App() {
         breadcrumbs={breadcrumbs}
         headerActions={headerActions}
         topBanner={
-          <DataSourceBar
-            mode={workspaceMode}
-            workspace={workspace}
-            savedRealWorkspace={savedRealWorkspace}
-            dashboard={dashboardMetrics}
-            lastImportError={lastImportError}
-            isOnPipelinePage={activePage === 'pipeline'}
-            onOpenPipeline={() => handleNavigate('pipeline')}
-            onLoadDemo={handleSwitchToDemo}
-            onReturnToReal={handleReturnToRealWorkspace}
-            onDismissError={() => setLastImportError(null)}
-          />
+          isInitializingPublicDataset ? undefined : (
+            <DataSourceBar
+              mode={workspaceMode}
+              workspace={workspace}
+              savedRealWorkspace={savedRealWorkspace}
+              dashboard={dashboardMetrics}
+              lastImportError={lastImportError}
+              isOnPipelinePage={activePage === 'pipeline'}
+              onOpenPipeline={() => handleNavigate('pipeline')}
+              onLoadDemo={handleSwitchToDemo}
+              onReturnToReal={handleReturnToRealWorkspace}
+              onDismissError={() => setLastImportError(null)}
+            />
+          )
         }
         counts={{
           suppliers: dashboardMetrics.totalSuppliers,
@@ -1173,32 +1280,76 @@ export default function App() {
           highRiskSuppliers: dashboardMetrics.highRiskSuppliersCount,
         }}
       >
-        {activePage === 'dashboard' && (
-          <DashboardPage
-            dashboard={dashboardMetrics}
-            radarSummary={radarSummary}
-            promiseIntegrity={promiseIntegrity}
-            promiseIntegrityConfig={workspace.promiseIntegrityConfig}
-            decisionSummary={decisionSummary}
-            supplierMetrics={supplierMetrics}
-            activities={workspace.activities}
-            scoringConfig={workspace.scoringConfig}
-            onNavigate={handleNavigate}
-            onOpenSupplier={handleOpenSupplier}
-            onOpenNewSupplier={openNewSupplierModal}
-            onOpenNewCommitment={() => openNewCommitmentModal()}
-            onRecordDelivery={(row) => setRecordDeliveryTargetId(row.commitment.id)}
-            onViewCommitment={(row) => setInspectCommitmentId(row.commitment.id)}
-            workspaceMode={workspaceMode}
-            dataSource={workspace.dataSource}
-            lastImportEntry={
-              workspaceMode === 'real'
-                ? workspace.importHistory?.[0] ?? null
-                : savedRealWorkspace?.importHistory?.[0] ?? null
-            }
-            onLoadDemo={handleSwitchToDemo}
-          />
-        )}
+        {isInitializingPublicDataset ? (
+          <div
+            role="status"
+            aria-live="polite"
+            className="bg-white border border-slate-200 rounded-md px-6 py-16 text-center"
+          >
+            <div className="w-7 h-7 border-2 border-slate-300 border-t-[#0B1728] rounded-full animate-spin mx-auto" />
+            <p className="mt-4 text-[11px] font-mono font-semibold uppercase tracking-[0.12em] text-slate-500">
+              Promise → Evidence → Risk → Decision
+            </p>
+            <h1 className="mt-1.5 text-lg font-bold text-slate-900">
+              Loading prepared Olist supplier dataset…
+            </h1>
+            <p className="mt-1 text-sm text-slate-500 max-w-lg mx-auto">
+              Validating 2,000 dispatch records across 40 suppliers through the deterministic CSV
+              pipeline and computing Risk Radar, Promise Integrity, and Procurement Decision signals.
+            </p>
+          </div>
+        ) : (
+          <>
+            {initialLoadFailed && (
+              <div className="mb-4 flex flex-wrap items-center justify-between gap-3 bg-white border border-red-200 rounded-md px-4 py-3 text-xs text-slate-700">
+                <span>
+                  The default public Olist CSV could not be loaded automatically. No synthetic data
+                  was substituted.
+                </span>
+                <button
+                  type="button"
+                  onClick={handleRetryInitialPublicLoad}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-[#0B1728] hover:bg-slate-800 rounded transition-colors"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
+                  Retry Olist dataset load
+                </button>
+              </div>
+            )}
+
+            {activePage === 'dashboard' && (
+              <DashboardPage
+                dashboard={dashboardMetrics}
+                radarSummary={radarSummary}
+                promiseIntegrity={promiseIntegrity}
+                promiseIntegrityConfig={workspace.promiseIntegrityConfig}
+                decisionSummary={decisionSummary}
+                supplierMetrics={supplierMetrics}
+                activities={workspace.activities}
+                scoringConfig={workspace.scoringConfig}
+                onNavigate={handleNavigate}
+                onOpenSupplier={handleOpenSupplier}
+                onOpenNewSupplier={openNewSupplierModal}
+                onOpenNewCommitment={() => openNewCommitmentModal()}
+                onRecordDelivery={(row) => setRecordDeliveryTargetId(row.commitment.id)}
+                onViewCommitment={(row) => setInspectCommitmentId(row.commitment.id)}
+                workspaceMode={workspaceMode}
+                dataSource={workspace.dataSource}
+                lastImportEntry={
+                  workspaceMode === 'real'
+                    ? workspace.importHistory?.[0] ?? null
+                    : savedRealWorkspace?.importHistory?.[0] ?? null
+                }
+                showOlistAttribution={
+                  workspaceMode === 'real' &&
+                  detectOlistProvenance({
+                    importHistory: workspace.importHistory,
+                    commitments: workspace.commitments,
+                  })
+                }
+                onLoadDemo={handleSwitchToDemo}
+              />
+            )}
 
         {activePage === 'pipeline' && (
           <DataPipelinePage
@@ -1339,6 +1490,8 @@ export default function App() {
             onResetDemoData={handleResetDemoData}
             onClearAllData={handleClearAllData}
           />
+        )}
+          </>
         )}
       </AppShell>
 

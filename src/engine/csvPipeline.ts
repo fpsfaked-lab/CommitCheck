@@ -963,7 +963,7 @@ export function validateAndPreviewCsvImport(options: ValidateCsvOptions): CsvVal
     }
 
     // 1. PO Number
-    const poNumber = sanitizeImportedText(getCell(rawValues, 'poNumber'), 40);
+    const poNumber = sanitizeImportedText(getCell(rawValues, 'poNumber'), 64);
     if (!poNumber) {
       errors.push({
         field: 'poNumber',

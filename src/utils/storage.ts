@@ -290,7 +290,7 @@ export function validateWorkspaceImport(raw: unknown): {
     commitments.push({
       id: normalizedCommitmentId,
       supplierId: normalizedLinkedSupplierId,
-      poNumber: c.poNumber.trim().slice(0, 40),
+      poNumber: c.poNumber.trim().slice(0, 64),
       itemDescription:
         typeof c.itemDescription === 'string' && c.itemDescription.trim()
           ? c.itemDescription.trim().slice(0, 200)
@@ -552,10 +552,34 @@ export function isLikelyDemoWorkspace(state: WorkspaceState): boolean {
   return demoMatches >= 4 && demoMatches === state.suppliers.length;
 }
 
+/**
+ * Returns true if the visitor already has any persisted CommitCheck workspace or mode key
+ * in browser localStorage. Never writes to storage so first-time initialization can safely
+ * decide whether to preload the public Olist dataset without overwriting existing data.
+ */
+export function hasExistingSavedWorkspace(): boolean {
+  try {
+    return (
+      window.localStorage.getItem(STORAGE_KEY) !== null ||
+      window.localStorage.getItem(REAL_WORKSPACE_KEY) !== null ||
+      window.localStorage.getItem(ACTIVE_MODE_KEY) !== null
+    );
+  } catch {
+    return false;
+  }
+}
+
 export function loadWorkspaceState(): WorkspaceState {
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY);
     if (!raw) {
+      const storedMode = window.localStorage.getItem(ACTIVE_MODE_KEY);
+      if (storedMode !== 'demo') {
+        const savedReal = loadSavedRealWorkspace();
+        if (savedReal) {
+          return savedReal;
+        }
+      }
       const demo: WorkspaceState = { ...createDemoWorkspace(), dataSource: 'demo' };
       saveWorkspaceState(demo);
       return demo;
@@ -626,7 +650,18 @@ export function saveWorkspaceStatePair(state: WorkspaceState): boolean {
   try {
     const serialized = JSON.stringify(state);
     window.localStorage.setItem(REAL_WORKSPACE_KEY, serialized);
-    window.localStorage.setItem(STORAGE_KEY, serialized);
+    try {
+      window.localStorage.setItem(STORAGE_KEY, serialized);
+    } catch {
+      // If duplicating a large real workspace (~2 MB for 2,000 Olist rows) exceeds tight
+      // browser localStorage quotas, keep the authoritative REAL_WORKSPACE_KEY snapshot and
+      // clear any stale STORAGE_KEY copy so loadWorkspaceSession() restores REAL_WORKSPACE_KEY.
+      try {
+        window.localStorage.removeItem(STORAGE_KEY);
+      } catch {
+        // Ignore secondary storage errors
+      }
+    }
     return true;
   } catch {
     return false;
@@ -653,16 +688,30 @@ export interface WorkspaceSessionBundle {
  * (REAL_WORKSPACE_KEY) from illustrative Demo Mode. Never silently replaces real data with demo data.
  */
 export function loadWorkspaceSession(): WorkspaceSessionBundle {
-  const active = loadWorkspaceState();
   const savedReal = loadSavedRealWorkspace();
 
   let storedMode: 'real' | 'demo' | null = null;
+  let hasActiveKey = false;
   try {
     const rawMode = window.localStorage.getItem(ACTIVE_MODE_KEY);
     if (rawMode === 'real' || rawMode === 'demo') storedMode = rawMode;
+    hasActiveKey = window.localStorage.getItem(STORAGE_KEY) !== null;
   } catch {
     storedMode = null;
+    hasActiveKey = false;
   }
+
+  // Restore single-copy real snapshot when STORAGE_KEY was omitted under tight browser quota
+  if (!hasActiveKey && savedReal && storedMode !== 'demo') {
+    saveActiveWorkspaceMode('real');
+    return {
+      mode: 'real',
+      workspace: savedReal,
+      savedRealWorkspace: savedReal,
+    };
+  }
+
+  const active = loadWorkspaceState();
 
   const mode: 'real' | 'demo' =
     storedMode ?? (active.dataSource === 'demo' || isLikelyDemoWorkspace(active) ? 'demo' : 'real');

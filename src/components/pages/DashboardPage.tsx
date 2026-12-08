@@ -43,6 +43,7 @@ import {
   RadarRiskLabel,
   RecommendationLabel,
 } from '../ui/StatusText';
+import { OlistProvenanceNotice } from '../pipeline/OlistProvenanceNotice';
 
 interface DashboardPageProps {
   dashboard: DashboardMetrics;
@@ -62,6 +63,7 @@ interface DashboardPageProps {
   workspaceMode: WorkspaceMode;
   dataSource?: WorkspaceDataSource;
   lastImportEntry?: ImportAuditEntry | null;
+  showOlistAttribution?: boolean;
   onLoadDemo: () => void;
 }
 
@@ -83,6 +85,7 @@ export function DashboardPage({
   workspaceMode,
   dataSource,
   lastImportEntry,
+  showOlistAttribution = false,
   onLoadDemo,
 }: DashboardPageProps) {
   const MAX_CHART_SUPPLIERS = 12;
@@ -186,6 +189,17 @@ export function DashboardPage({
           </p>
         </div>
       </div>
+
+      {showOlistAttribution && (
+        <OlistProvenanceNotice
+          matchedActiveDataset
+          compact
+          sourceLabel={formatWorkspaceSourceLabel(workspaceMode, dataSource)}
+          fileName={lastImportEntry?.fileName ?? null}
+          dateRangeStart={lastImportEntry?.dateRangeStart ?? null}
+          dateRangeEnd={lastImportEntry?.dateRangeEnd ?? null}
+        />
+      )}
 
       {/* 6-Column Unified Hairline KPI Strip */}
       <section

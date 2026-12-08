@@ -673,7 +673,7 @@ function validateInsightsPayload(
           stats.openOverdueOrders[i],
           `stats.openOverdueOrders[${i}]`,
           overdueKeys,
-          60
+          64
         );
         if (!o.ok) return o;
         overdue.push(o.value);
@@ -821,7 +821,7 @@ function validateEvidenceList(
       const source = validateString(item.source, `${field}[${i}].source`, 64);
       if (!source.ok) return source;
       if (source.value !== undefined) clean.source = source.value;
-      const po = validateString(item.poNumber, `${field}[${i}].poNumber`, 48, { allowNull: true });
+      const po = validateString(item.poNumber, `${field}[${i}].poNumber`, 64, { allowNull: true });
       if (!po.ok) return po;
       if (po.value !== undefined) clean.poNumber = po.value;
     }
